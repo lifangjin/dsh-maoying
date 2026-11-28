@@ -1031,7 +1031,7 @@ test('checkChapterStyle：AI 味统计三指标各自命中，干净正文零消
 
 test('checkChapterStyle：对话排版「。”+换行+新段」不误报句式重复；命中消息转义并附码点', () => {
   // ① 排版误报回归：三段对话「……”\n　　XX……」——旧逻辑取句内换行当前缀（”\n）连成
-  //    3 连段误报；新逻辑前缀跳过空白后为 ”汉 / ”孟 / ”他 各不相同，不得报句式重复
+  //    3 连段误报；新逻辑剥掉句首引号后前缀为 汉 / 孟 / 他 各不相同，不得报句式重复
   const layoutBody = [
     '“先别动。”\n　　汉子把刀又压低了半寸。',
     '“凭什么！”\n　　孟把头梗着脖子不肯退。',
@@ -1040,10 +1040,17 @@ test('checkChapterStyle：对话排版「。”+换行+新段」不误报句式�
   ].join('\n')
   const layoutMessages = checkChapterStyle(layoutBody)
   assert.equal(layoutMessages.some((m) => m.includes('疑似句式重复')), false)
-  // ② 码点展示：三句跳过空白后同以 ”汉 开头（”=U+201D、汉=U+6C49），
-  //    消息里引号附码点可分辨，逐字对齐
+  // ② 码点展示：三句剥掉句首引号后同以 汉子 开头（汉=U+6C49、子=U+5B50），
+  //    消息里前缀逐字附码点，逐字对齐
   const quoteBody = '“进来。”汉子把门闩上了。”汉子转身添了柴。”汉子又吹了灯。'
-  assert.deepEqual(checkChapterStyle(quoteBody), [`疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「”汉」（U+201D U+6C49）开头`])
+  assert.deepEqual(checkChapterStyle(quoteBody), [`疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「汉子」（U+6C49 U+5B50）开头`])
+})
+
+test('checkChapterStyle：纯对白分段「……。”+空行+下段“……」，连续多段不误报句式重复', () => {
+  // 切句按 [。！？…；] 进行，而中文对白的句号在引号内：切点之后那段以 ”+空白+“ 开头，
+  // 修前前缀恒为「”“」，四段纯对白（含三段以上残留引号段）必被判成同式开头。
+  const pureDialogue = ['“你来晚了。”', '“路上堵。”', '“堵多久。”', '“四十分钟。”'].join('\n\n') + '\n'
+  assert.deepEqual(checkChapterStyle(pureDialogue), [])
 })
 
 test('checkProject：num 手写成单引号字符串与文件名章号不再误报不一致', () => {
