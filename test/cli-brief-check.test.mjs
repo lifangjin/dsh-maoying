@@ -1030,8 +1030,9 @@ test('checkChapterStyle：AI 味统计三指标各自命中，干净正文零消
 })
 
 test('checkChapterStyle：对话排版「。”+换行+新段」不误报句式重复；命中消息转义并附码点', () => {
-  // ① 排版误报回归：三段对话「……”\n　　XX……」——旧逻辑取句内换行当前缀（”\n）连成
-  //    3 连段误报；新逻辑前缀跳过空白后为 ”汉 / ”孟 / ”他 各不相同，不得报句式重复
+  // ① 排版误报回归：三段对话「……”\n　　XX……」——旧逻辑先取句内换行当前缀（”\n）、
+  //    后取剥空白前缀（”汉/”孟/”他）都能命中；现逻辑再剥掉开头引号，前缀为
+  //    汉子 / 孟把 / 他一 各不相同，不得报句式重复
   const layoutBody = [
     '“先别动。”\n　　汉子把刀又压低了半寸。',
     '“凭什么！”\n　　孟把头梗着脖子不肯退。',
@@ -1040,10 +1041,26 @@ test('checkChapterStyle：对话排版「。”+换行+新段」不误报句式�
   ].join('\n')
   const layoutMessages = checkChapterStyle(layoutBody)
   assert.equal(layoutMessages.some((m) => m.includes('疑似句式重复')), false)
-  // ② 码点展示：三句跳过空白后同以 ”汉 开头（”=U+201D、汉=U+6C49），
-  //    消息里引号附码点可分辨，逐字对齐
+  // ② 码点展示：三段叙述剥掉开头闭引号后同以 汉子 开头（汉=U+6C49、子=U+5B50），
+  //    消息里转义与码点逐字对齐
   const quoteBody = '“进来。”汉子把门闩上了。”汉子转身添了柴。”汉子又吹了灯。'
-  assert.deepEqual(checkChapterStyle(quoteBody), [`疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「”汉」（U+201D U+6C49）开头`])
+  assert.deepEqual(checkChapterStyle(quoteBody), [`疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「汉子」（U+6C49 U+5B50）开头`])
+})
+
+test('checkChapterStyle：纯对白排版「。”\\n\\n“……」不再伪报句式重复（#9）；剥完为空的句段不计入且不炸', () => {
+  // #9 复现样例：四段连续纯对白，句号在引号内——旧逻辑切点后段落剥空白前缀恒为
+  // 「”“」，必报「连续 3 句以「”“」开头」且占掉每章唯一名额盖住真实同头句；
+  // 剥掉开头引号后前缀为真实内容首两字，各不相同，不报
+  const dialogue = '“你来晚了。”\n\n“路上堵。”\n\n“堵多久。”\n\n“四十分钟。”'
+  assert.deepEqual(checkChapterStyle(dialogue), [])
+  // 同头对白仍能抓到：剥掉引号后真实内容前两字相同（路上×3）——此前被「”“」
+  // 伪报掩盖的真同头句，如今以正确前缀浮出
+  const sameHead = '“路上堵。”\n\n“路上黑。”\n\n“路上有埋伏。”'
+  assert.deepEqual(checkChapterStyle(sameHead), [
+    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「路上」（U+8DEF U+4E0A）开头`,
+  ])
+  // 纯引号正文：所有句段剥完为空全部跳过，best 为 null——守卫生效不崩，零消息
+  assert.deepEqual(checkChapterStyle('”“\n\n”“\n\n”“'), [])
 })
 
 test('checkProject：num 手写成单引号字符串与文件名章号不再误报不一致', () => {
