@@ -48,6 +48,7 @@ const {
   stripInlineComment,
   STYLE_METAPHOR_PER_KILO,
   STYLE_REPEAT_RUN,
+  STYLE_REPEAT_SHORT_PREFIX_RUN,
   STYLE_SENTENCE_CV_MIN,
 } = await import('../lib/novel-parse.mjs')
 
@@ -1006,7 +1007,7 @@ test('checkProject：章纲缺「钩子」小节——无钩子标题给 warn，
 test('checkChapterStyle：AI 味统计三指标各自命中，干净正文零消息', () => {
   // 三条指标互相独立：逐条构造只命中一条的正文，消息逐字对齐
   assert.deepEqual(checkChapterStyle(STYLE_REPEAT_BODY), [
-    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「他知」（U+4ED6 U+77E5）开头`,
+    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「他知道」（U+4ED6 U+77E5 U+9053）开头`,
   ])
   assert.deepEqual(checkChapterStyle(STYLE_METAPHOR_BODY), [
     `比喻词密度偏高：3 处 / 0.1千字（阈值 ${STYLE_METAPHOR_PER_KILO}/千字）——AI 味风险`,
@@ -1041,10 +1042,10 @@ test('checkChapterStyle：对话排版「。”+换行+新段」不误报句式�
   ].join('\n')
   const layoutMessages = checkChapterStyle(layoutBody)
   assert.equal(layoutMessages.some((m) => m.includes('疑似句式重复')), false)
-  // ② 码点展示：三段叙述剥掉开头闭引号后同以 汉子 开头（汉=U+6C49、子=U+5B50），
-  //    消息里转义与码点逐字对齐
-  const quoteBody = '“进来。”汉子把门闩上了。”汉子转身添了柴。”汉子又吹了灯。'
-  assert.deepEqual(checkChapterStyle(quoteBody), [`疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「汉子」（U+6C49 U+5B50）开头`])
+  // ② 码点展示：三段叙述剥掉开头闭引号后同以 汉子把 开头（汉=U+6C49、子=U+5B50、
+  //    把=U+628A）——3 字同头 × 3 句照报，消息展示真实公共前缀，转义与码点逐字对齐
+  const quoteBody = '“进来。”汉子把门闩上了。”汉子把灯吹了。”汉子把柴添了。'
+  assert.deepEqual(checkChapterStyle(quoteBody), [`疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「汉子把」（U+6C49 U+5B50 U+628A）开头`])
 })
 
 test('checkChapterStyle：纯对白排版「。”\\n\\n“……」不再伪报句式重复（#9）；剥完为空的句段不计入且不炸', () => {
@@ -1053,14 +1054,44 @@ test('checkChapterStyle：纯对白排版「。”\\n\\n“……」不再伪报
   // 剥掉开头引号后前缀为真实内容首两字，各不相同，不报
   const dialogue = '“你来晚了。”\n\n“路上堵。”\n\n“堵多久。”\n\n“四十分钟。”'
   assert.deepEqual(checkChapterStyle(dialogue), [])
-  // 同头对白仍能抓到：剥掉引号后真实内容前两字相同（路上×3）——此前被「”“」
-  // 伪报掩盖的真同头句，如今以正确前缀浮出
-  const sameHead = '“路上堵。”\n\n“路上黑。”\n\n“路上有埋伏。”'
+  // 同头对白仍能抓到：剥掉引号后真实内容同以「路上」开头——2 字同头须连续 4 句
+  // 才报（三连放过，下限见 STYLE_REPEAT_SHORT_PREFIX_RUN）
+  const sameHead = '“路上堵。”\n\n“路上黑。”\n\n“路上有埋伏。”\n\n“路上没人。”'
   assert.deepEqual(checkChapterStyle(sameHead), [
-    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「路上」（U+8DEF U+4E0A）开头`,
+    `疑似句式重复：连续 ${STYLE_REPEAT_SHORT_PREFIX_RUN} 句以「路上」（U+8DEF U+4E0A）开头`,
   ])
   // 纯引号正文：所有句段剥完为空全部跳过，best 为 null——守卫生效不崩，零消息
   assert.deepEqual(checkChapterStyle('”“\n\n”“\n\n”“'), [])
+})
+
+test('checkChapterStyle：句式重复按公共前缀分两档——三连排比（2 字同头×3）不报，2 字同头×4 与 3 字同头×3 照报，放过段不占名额（#9 后续）', () => {
+  // 三连短句排比：公共前缀仅「没有」2 字、连续恰 3——与 2 字同头 tic 形状相同，放过
+  const parallelNarration = '没有通知。没有提示音。没有“您已偏离预测区间”的警告。'
+  assert.deepEqual(checkChapterStyle(parallelNarration), [])
+  const parallelDialogue = '“没有通知。没有提示音。没有“您已偏离预测区间”的警告。”'
+  assert.deepEqual(checkChapterStyle(parallelDialogue), [])
+  // 2 字同头 × 恰 3 不报（设计代价：汉子×3 这类弱证据放过，须第 4 句才报）
+  const twoCharRun3 = '“进来。”汉子把门闩上了。”汉子转身添了柴。”汉子又吹了灯。'
+  assert.deepEqual(checkChapterStyle(twoCharRun3), [])
+  // 2 字同头 × 4 照报
+  assert.deepEqual(checkChapterStyle('没有通知。没有提示音。没有警告。没有回应。'), [
+    `疑似句式重复：连续 ${STYLE_REPEAT_SHORT_PREFIX_RUN} 句以「没有」（U+6CA1 U+6709）开头`,
+  ])
+  assert.deepEqual(checkChapterStyle('他在窗边站了很久。他在床边坐下。他在门口停住。他在桌前愣住。'), [
+    `疑似句式重复：连续 ${STYLE_REPEAT_SHORT_PREFIX_RUN} 句以「他在」（U+4ED6 U+5728）开头`,
+  ])
+  // 3 字同头 × 3 照报
+  assert.deepEqual(checkChapterStyle('不知道过了多久。不知道该说什么。不知道他从哪里来。'), [
+    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「不知道」（U+4E0D U+77E5 U+9053）开头`,
+  ])
+  // 放过的排比段不占每章唯一名额：后面的 3 字同头 tic 仍以正确前缀浮出
+  assert.deepEqual(checkChapterStyle('没有通知。没有提示音。没有警告。他知道刀在鞘里。他知道马在棚里。他知道风里有人。'), [
+    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「他知道」（U+4ED6 U+77E5 U+9053）开头`,
+  ])
+  // 展示前缀截到 6 字（整句相同时公共前缀会很长）
+  assert.deepEqual(checkChapterStyle('他知道自己错了。他知道自己错了。他知道自己错了。'), [
+    `疑似句式重复：连续 ${STYLE_REPEAT_RUN} 句以「他知道自己错」（U+4ED6 U+77E5 U+9053 U+81EA U+5DF1 U+9519）开头`,
+  ])
 })
 
 test('checkProject：num 手写成单引号字符串与文件名章号不再误报不一致', () => {
