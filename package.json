@@ -20,10 +20,10 @@
   },
   "engines": {
     "node": ">=18",
-    "dsh": ">=0.1.7 <0.3"
+    "dsh": ">=0.1.7 <0.4"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.1.7 <0.3"
+    "@deepseek-ai/dsh": ">=0.1.7 <0.4"
   },
   "dependencies": {},
   "files": [

@@ -203,6 +203,47 @@ test('宿主 0.2.2-rc.1 → v2：list-agents 行被剥离（0.2.2 并入 control
   })
 })
 
+test('宿主 0.3.0-rc.1 → v2：list-agents 仍剥离，未关 edit 的 tool-fs 行全部 pin applyPatch: false', (t) => {
+  skipWithoutYamlStaging(t)
+  const home = makeFakeHome({ hostVersion: '0.3.0-rc.1' })
+  withHome(home, () => {
+    const { lines, logger } = makeLogger()
+    const result = ensurePresetInstalled({ logger })
+    assert.equal(result.status, 'ok')
+    assert.equal(result.shape, 'v2')
+    assert.equal(lines.warn.length, 0, `ok 路径不应有 warn：${lines.warn}`)
+
+    const { doc } = readManagedBlock(home, yamlOf(home))
+    assert.equal(doc[0].insert.length, 6, '0.3.0 仍是 6 条声明行')
+
+    // 0.3.0 起 dsh-tool-fs 的 applyPatch 默认值由 false 改为「跟随 resolved edit」。
+    // 未关 edit 的行必须显式 pin，否则会凭空长出 apply_patch 工具与 tool:apply_patch
+    // prompt section——主编行尤其危险：restrict.mjs 只过滤 assembly.tools、不过滤
+    // prompt section，不 pin 就出现「有工具指引、无工具可调」。
+    const pinned = []
+    for (const preset of doc[0].insert) {
+      const tf = preset.config.plugins.find((r) => r.id === 'tool-fs')
+      assert.ok(tf, `${preset.config.id} 缺 tool-fs 行`)
+      if (tf.config?.edit === false) continue
+      assert.equal(
+        tf.config?.applyPatch,
+        false,
+        `${preset.config.id} 的 tool-fs 必须 pin applyPatch: false（0.3.0 起默认跟随 edit）`,
+      )
+      pinned.push(preset.config.id)
+    }
+    assert.equal(pinned.length, 5, '主编 + 4 个未关 edit 的帮手应被 pin（review 已关 edit，跟随即关）')
+
+    // list-agents 的 0.2.2+ 剥离规则在 0.3.0 上照旧生效（子路径导出仍未恢复）
+    const delegation = doc[0].insert[0].config.plugins.find((r) => r.id === 'delegation')
+    assert.equal(
+      delegation.config.some((c) => c.name === '@deepseek-ai/dsh-tool-subagent-control/list-agents'),
+      false,
+      '0.3.0 上 list-agents 行仍须剥离',
+    )
+  })
+})
+
 test('hostMergedSubagentListAgents 边界：0.2.2-alpha.2 起为真，alpha.1 与 0.2.1.x 为假，未知版本为假', () => {
   assert.equal(hostMergedSubagentListAgents('0.2.1-rc.5'), false)
   assert.equal(hostMergedSubagentListAgents('0.2.2-alpha.1'), false)

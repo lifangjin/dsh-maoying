@@ -18,7 +18,7 @@ maoying:  agent → glob/grep/read/edit/write → 工作区 novel/ 结构化文�
 
 ```
 dsh-maoying/
-  package.json            # name: dsh-maoying, engines: dsh >=0.1.7 <0.3, type: module
+  package.json            # name: dsh-maoying, engines: dsh >=0.1.7 <0.4, type: module
   cordis.patch.yml        # bundle insert → 挂载 index.mjs（启动时安装预设）
   index.mjs               # cordis 插件：启动时 ensurePresetInstalled（幂等）
   icon.svg
@@ -157,8 +157,9 @@ persona prefix 内容骨架（agent.cordis.yml 内联，中文书写）：
 - 支持：DSH 0.1.7 – 0.2.1-rc.1（patch 声明行 + 内联委派行形状）。
 - 0.2.1-rc.2+：dsh-tool-subagent 拒内联 persona/toolFilter——**已适配**：安装器按宿主版本自动切换 v1 内联 / v2 AgentPreset 形状，见 §8 与 README「兼容面」。
 - 0.2.2-alpha.2+：`@deepseek-ai/dsh-tool-subagent-control` 删除 `./list-agents` 子路径导出，list_agents 并入主导出——**已适配（issue #7）**：v2 组装时按宿主版本剥离主编 preset 的 tool-subagent-list-agents 行（hostMergedSubagentListAgents ≥ 0.2.2-alpha.2）；旧行在 0.2.2+ 模块解析失败，注册表审计把整张主编 preset 判 broken、从选择器消失（0.2.2-rc.1 真机复现：startup 日志 `agent preset maoying: tool-subagent-list-agents …: never started`，剥离后 warn 消失、主预设恢复挂载）。
+- 0.3.0-rc.1+：两处**已适配**。①声明区间拓宽——宿主按 `engines.dsh` 严格判兼容（`<0.3` 被解析为 `<0.3.0-0`，rc 版本不满足，整包 bundle 在启动时被 skip），`engines.dsh` 与 peer 一并改为 `>=0.1.7 <0.4`。②`dsh-tool-fs` 的 `applyPatch` 默认值由 `false` 改为「跟随 resolved edit」——v1/v2 全部 `tool-fs` 行显式 pin `applyPatch: false`，否则未关 edit 的角色行会新长出 `apply_patch` 工具与 `tool:apply_patch` prompt section；主编行尤须 pin，因为 `restrict.mjs` 只过滤 `assembly.tools`、不过滤 prompt section，会出现「有工具指引、无工具可调」的错配。0.3.0-rc.1 实测：组合产物 6 行与 0.2.2-rc.5 逐行一致，Config schema、工具名集合、槽位契约零差。
 - ≤0.1.6 目录扫描轨道：不做（已淘汰）。
-- 当前开发宿主：0.2.0-rc.2（内联形状 OK）；issue #7 复现环境：npm 暂装 @deepseek-ai/dsh@0.2.2-rc.1 + dsh-base/dsh-web-app/dsh-headless@0.2.2-rc.1 假 home（DSH_HOME 指向）真机启动验证。
+- 当前开发宿主：0.2.0-rc.2（内联形状 OK）；issue #7 复现环境：npm 暂装 @deepseek-ai/dsh@0.2.2-rc.1 + dsh-base/dsh-web-app/dsh-headless@0.2.2-rc.1 假 home（DSH_HOME 指向）真机启动验证；0.3.0 适配为 tarball 实差 + 组合逻辑实测（未装 0.3.0 运行时做端到端启动）。
 
 ## 7. CLI（bin/maoying.mjs，零依赖 node:fs）
 
