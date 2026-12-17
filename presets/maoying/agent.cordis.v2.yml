@@ -274,6 +274,22 @@
             name: "@deepseek-ai/dsh-agent-instructions"
             config:
               maxBytes: 65536
+          - id: maoying-restrict
+            name: ./restrict.mjs
+            config:
+              includeChildren: true
+              allow:
+                - read
+                - read_image
+                - write
+                - edit
+                - glob
+                - grep
+                - bash
+                - pwsh
+                - skill
+                - ask_user_question
+                - todo_write
           - id: tool-fs
             name: "@deepseek-ai/dsh-tool-fs"
             config:
@@ -339,6 +355,22 @@
             name: "@deepseek-ai/dsh-agent-instructions"
             config:
               maxBytes: 65536
+          - id: maoying-restrict
+            name: ./restrict.mjs
+            config:
+              includeChildren: true
+              allow:
+                - read
+                - read_image
+                - write
+                - edit
+                - glob
+                - grep
+                - bash
+                - pwsh
+                - skill
+                - ask_user_question
+                - todo_write
           - id: tool-fs
             name: "@deepseek-ai/dsh-tool-fs"
             config:
@@ -412,6 +444,18 @@
             name: "@deepseek-ai/dsh-agent-instructions"
             config:
               maxBytes: 65536
+          - id: maoying-restrict
+            name: ./restrict.mjs
+            config:
+              includeChildren: true
+              allow:
+                - read
+                - read_image
+                - glob
+                - grep
+                - skill
+                - ask_user_question
+                - todo_write
           - id: tool-fs
             name: "@deepseek-ai/dsh-tool-fs"
             config:
@@ -454,6 +498,22 @@
             name: "@deepseek-ai/dsh-agent-instructions"
             config:
               maxBytes: 65536
+          - id: maoying-restrict
+            name: ./restrict.mjs
+            config:
+              includeChildren: true
+              allow:
+                - read
+                - read_image
+                - write
+                - edit
+                - glob
+                - grep
+                - bash
+                - pwsh
+                - skill
+                - ask_user_question
+                - todo_write
           - id: tool-fs
             name: "@deepseek-ai/dsh-tool-fs"
             config:
@@ -520,6 +580,21 @@
             name: "@deepseek-ai/dsh-agent-instructions"
             config:
               maxBytes: 65536
+          - id: maoying-restrict
+            name: ./restrict.mjs
+            config:
+              includeChildren: true
+              allow:
+                - read
+                - read_image
+                - write
+                - edit
+                - glob
+                - grep
+                - web_search
+                - web_fetch
+                - ask_user_question
+                - todo_write
           - id: tool-fs
             name: "@deepseek-ai/dsh-tool-fs"
             config:
