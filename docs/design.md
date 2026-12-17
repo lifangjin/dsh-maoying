@@ -26,7 +26,7 @@ dsh-maoying/
     preset.yml            #   name/description/order
     agent.cordis.yml      #   完整组合：主编人设 + 5 角色委派 + 工具行（v1 内联形状）
     agent.cordis.v2.yml   #   v2 AgentPreset 组合源（0.2.1-rc.2+ 用；不复制，插件目录直读）
-    restrict.mjs          #   主编工具面白名单（system-prompt/assemble 瀑布）
+    restrict.mjs          #   主编/角色工具面白名单 + guidance section 裁剪（system-prompt/assemble 瀑布）
     delegation-labels.mjs #   委派标签带角色显示名（tools/pre-execute 瀑布）
   bin/maoying.mjs         # CLI：init / stats / index / export / brief / check
   templates/novel/        # init 脚手架模板
@@ -128,6 +128,8 @@ novel/
 
 注意：toolFilter.allow 一律不放 mcp__* 工具（子代理创建时 tools.restrict 校验名字必须在注册面，MCP 是否挂载是 host 事实，硬编码会让未装 tavily 的宿主直接建不出子代理）；skill 仅用于按 persona 加载 maoying-* 方法论技能（审校同样只读不改）。
 
+v2 角色 preset 另有自己的 `maoying-restrict` 行（`name: ./restrict.mjs`，`config.includeChildren: true`，`allow` = 该角色工具行能力集合）：v1 的 per-child `toolFilter` 在 v2 没有等价机制，宿主根级注入的工具（0.3.0 起默认挂载的 Computer Use 等）会漏进子代理；白名单行把帮手工具面钉回「只带本行工具」。`restrict.mjs` 同时裁掉被剔除工具的 prompt guidance section（工具定义 `guidance.section` 缺省 `tool:<name>`；共享 section 只要还有保留工具引用就保留；宿主直接注册的 `computer-use:dsh-cua` 归 `cua` / `cua_run_code`），不留「有工具指引、无工具可调」的错配。v1 内联形状不挂该行。
+
 delegation-labels 静态角色名映射：{outline: 大纲师, draft: 写手, review: 审校, lore: 设定管理员, research: 素材调研员}。
 
 ## 5. 主编人设（核心 IP，中文）
@@ -157,7 +159,8 @@ persona prefix 内容骨架（agent.cordis.yml 内联，中文书写）：
 - 支持：DSH 0.1.7 – 0.2.1-rc.1（patch 声明行 + 内联委派行形状）。
 - 0.2.1-rc.2+：dsh-tool-subagent 拒内联 persona/toolFilter——**已适配**：安装器按宿主版本自动切换 v1 内联 / v2 AgentPreset 形状，见 §8 与 README「兼容面」。
 - 0.2.2-alpha.2+：`@deepseek-ai/dsh-tool-subagent-control` 删除 `./list-agents` 子路径导出，list_agents 并入主导出——**已适配（issue #7）**：v2 组装时按宿主版本剥离主编 preset 的 tool-subagent-list-agents 行（hostMergedSubagentListAgents ≥ 0.2.2-alpha.2）；旧行在 0.2.2+ 模块解析失败，注册表审计把整张主编 preset 判 broken、从选择器消失（0.2.2-rc.1 真机复现：startup 日志 `agent preset maoying: tool-subagent-list-agents …: never started`，剥离后 warn 消失、主预设恢复挂载）。
-- 0.3.0-rc.1+：两处**已适配**。①声明区间拓宽——宿主按 `engines.dsh` 严格判兼容（`<0.3` 被解析为 `<0.3.0-0`，rc 版本不满足，整包 bundle 在启动时被 skip），`engines.dsh` 与 peer 一并改为 `>=0.1.7 <0.4`。②`dsh-tool-fs` 的 `applyPatch` 默认值由 `false` 改为「跟随 resolved edit」——v1/v2 全部 `tool-fs` 行显式 pin `applyPatch: false`，否则未关 edit 的角色行会新长出 `apply_patch` 工具与 `tool:apply_patch` prompt section；主编行尤须 pin，因为 `restrict.mjs` 只过滤 `assembly.tools`、不过滤 prompt section，会出现「有工具指引、无工具可调」的错配。0.3.0-rc.1 实测：组合产物 6 行与 0.2.2-rc.5 逐行一致，Config schema、工具名集合、槽位契约零差。
+- 0.3.0-rc.1+：三处**已适配**。①声明区间拓宽——宿主按 `engines.dsh` 严格判兼容（`<0.3` 被解析为 `<0.3.0-0`，rc 版本不满足，整包 bundle 在启动时被 skip），`engines.dsh` 与 peer 一并改为 `>=0.1.7 <0.4`。②`dsh-tool-fs` 的 `applyPatch` 默认值由 `false` 改为「跟随 resolved edit」——v1/v2 全部 `tool-fs` 行显式 pin `applyPatch: false`，否则未关 edit 的角色行会新长出 `apply_patch` 工具与 `tool:apply_patch` prompt section。③`restrict.mjs` 在过滤 `assembly.tools` 的同时裁掉被剔除工具的 prompt guidance section（`tool:<name>` 与宿主直注的 `computer-use:dsh-cua` 等；共享 section 保留）——此前只过滤 tools、不过滤 section，主编会出现「有工具指引、无工具可调」。0.3.0-rc.1 实测：组合产物 6 行与 0.2.2-rc.5 逐行一致，Config schema、工具名集合、槽位契约零差。
+- 0.3.0-rc.3：Web bundle 新增 `cua.patch.yml` 默认挂载 Computer Use（macOS/Windows），`dsh-cua` 给非 `ptc` preset 的每个 Agent 注册 `cua_run_code` 工具与 `computer-use:dsh-cua` section——**已适配**：v2 五张角色 preset 各带 `maoying-restrict` 白名单行（`includeChildren: true`，allow = 角色工具行能力），`cua_run_code` 等根级注入工具不再漏进帮手；section 裁剪同步生效。`applyPatch` 语义在 rc.3 未变（仍 `config.applyPatch ?? config.edit`），既有 pin 继续有效。
 - ≤0.1.6 目录扫描轨道：不做（已淘汰）。
 - 当前开发宿主：0.2.0-rc.2（内联形状 OK）；issue #7 复现环境：npm 暂装 @deepseek-ai/dsh@0.2.2-rc.1 + dsh-base/dsh-web-app/dsh-headless@0.2.2-rc.1 假 home（DSH_HOME 指向）真机启动验证；0.3.0 适配为 tarball 实差 + 组合逻辑实测（未装 0.3.0 运行时做端到端启动）。
 

@@ -219,6 +219,8 @@ const CAPABILITY_OF_ROW = {
   'tool-web': (row) => (row.config?.fetch ? ['web_search', 'web_fetch'] : ['web_search']),
   'tool-goal': () => ['create_goal', 'update_goal', 'get_goal'],
   'tool-jobs': () => ['job_output', 'job_list', 'job_kill'],
+  // 角色 preset 的工具面白名单行：不提供模型可见工具，只做收窄（见 restrict.mjs）。
+  'maoying-restrict': () => [],
 }
 
 /** v1 五角色的 toolFilter.allow 权威底册（design.md §4 表；防 v1 侧漂移）。 */
@@ -270,6 +272,43 @@ for (const role of ROLES) {
     for (const name of v1DelegationRows()[role].config.toolFilter.allow) {
       if (narrowed.includes(name)) continue
       assert.ok(coverage.has(name), `v1 allow 的「${name}」在 v2 ${PRESET_ID[role]} 无对应工具行覆盖`)
+    }
+  })
+}
+
+// ── 角色 preset 工具面白名单（restrict.mjs + v2 角色行）───────────────────
+
+/** 各角色 preset 的工具面白名单，与它自己的工具行一一对应（防手滑多收/少收）。 */
+const EXPECTED_ROLE_ALLOW = {
+  outline: ['read', 'read_image', 'write', 'edit', 'glob', 'grep', 'bash', 'pwsh', 'skill', 'ask_user_question', 'todo_write'],
+  draft: ['read', 'read_image', 'write', 'edit', 'glob', 'grep', 'bash', 'pwsh', 'skill', 'ask_user_question', 'todo_write'],
+  review: ['read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question', 'todo_write'],
+  lore: ['read', 'read_image', 'write', 'edit', 'glob', 'grep', 'bash', 'pwsh', 'skill', 'ask_user_question', 'todo_write'],
+  research: ['read', 'read_image', 'write', 'edit', 'glob', 'grep', 'web_search', 'web_fetch', 'ask_user_question', 'todo_write'],
+}
+
+for (const role of ROLES) {
+  test(`[${role}] 角色 preset 白名单行覆盖自身工具行能力（includeChildren + allow）`, (t) => {
+    if (!yaml) return t.skip('本机没有可用的 yaml 包（/tmp/yamlcheck）')
+    const rolePlugins = v2Preset(PRESET_ID[role]).config.plugins
+    const restrictRow = rolePlugins.find((r) => r.id === 'maoying-restrict')
+    assert.ok(restrictRow, `${PRESET_ID[role]} 缺 maoying-restrict 行（宿主注入的 cua_run_code 等会漏进帮手工具面）`)
+    assert.equal(restrictRow.name, './restrict.mjs')
+    assert.equal(restrictRow.config?.includeChildren, true, '角色 preset 的子代理必须走白名单')
+    const allow = new Set(restrictRow.config?.allow ?? [])
+    assert.deepEqual(
+      [...allow].sort(),
+      [...EXPECTED_ROLE_ALLOW[role]].sort(),
+      `${PRESET_ID[role]} 白名单与预期角色工具面对不上`,
+    )
+    const capability = new Set()
+    for (const row of rolePlugins) {
+      if (row.id === 'maoying-restrict') continue
+      const cap = CAPABILITY_OF_ROW[row.id]
+      if (cap) for (const name of cap(row)) capability.add(name)
+    }
+    for (const name of capability) {
+      assert.ok(allow.has(name), `工具行能力「${name}」不在 ${PRESET_ID[role]} 白名单里（会被误过滤）`)
     }
   })
 }

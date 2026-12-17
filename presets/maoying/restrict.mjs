@@ -1,11 +1,18 @@
 /**
- * 毛颖主编工具面白名单（restrict.mjs）
+ * 毛颖工具面白名单（restrict.mjs）
  *
  * dsh-maoying 毛颖创作 preset 组件。挂 system-prompt/assemble
- * 瀑布，把主编（主 agent）的模型可见工具面收窄为「角色委派 + 内部检索 +
- * 协调」白名单。委派子代理不在此过滤——各角色的工具面由委派行的 toolFilter
- * 在子代理创建时以 per-child tools.restrict() 收窄，这里再过滤会与之相交、
- * 错误地砍掉角色工具面。
+ * 瀑布，把 agent 的模型可见工具面收窄到白名单，并把对应工具的 prompt
+ * guidance section 一并裁掉（0.3.0 起宿主默认挂载的 Computer Use 在非 ptc
+ * preset 的每个 Agent 上都注册 `cua_run_code` 工具与 `computer-use:dsh-cua`
+ * guidance section；只过滤 tools、不过滤 section 会留下「有指引、无工具」）。
+ *
+ * 两种用法：
+ *   - 主编 preset：不传 config（白名单 = MAIN_AGENT_ALLOW）。委派子代理不在此过滤
+ *     ——子代理用角色 preset，有自己的白名单实例。
+ *   - 角色 preset（5 张帮手）：config 传 allow + includeChildren: true。子代理
+ *     （origin: 'subagent'）与直接选中该 preset 的会话主 agent 都按该角色的工具
+ *     行白名单收窄，宿主根级注入的工具（cua_run_code、mcp__*、插件工具）一并剔出。
  *
  * 主编保留：
  *   - 角色委派：outline / draft / review / lore / research
@@ -76,14 +83,22 @@ const MAIN_AGENT_ALLOW = new Set([
 
 /**
  * registry 级补充：skill 目录注入（dsh-tool-skill）的守卫看的是 registry 可见性
- * 而非上面的模型可见面，因此对主 agent 在 agent/created 时做 registry deny，
- * 把 ~1.3k-token 的技能目录注入一并堵住。子代理豁免（其工具面来自各委派的
- * toolFilter，scope 不交叉）。
+ * 而非上面的模型可见面，因此对 agent 在 agent/created 时做 registry deny，
+ * 把 ~1.3k-token 的技能目录注入一并堵住。角色白名单里 allow 了 skill 的 preset
+ * 不会命中（deny 只挑 !allow 的项）。
  */
 const MAIN_AGENT_REGISTRY_DENY = ['skill']
 
-/** Warn once so a misbehaving filter never spams the log per request. */
-let warned = false
+/**
+ * 不走 ctx.tools.register guidance、由宿主插件直接注册的 prompt section 名
+ * 到所属工具名的映射。0.3.0-rc.2 起 Computer Use 默认挂载：非 ptc preset 的
+ * 每个 Agent 会拿到 `cua_run_code` 工具 + `computer-use:dsh-cua` 指引 section
+ * （raw 模式的 ptc preset 是 `cua`）。工具被白名单剔除后该 section 不会自动消失，
+ * 故按 section 名裁掉。
+ */
+const SECTION_TOOL_ALIASES = {
+  'computer-use:dsh-cua': ['cua', 'cua_run_code'],
+}
 
 /**
  * context.agent 是否为委派子代理而非会话主 agent。子会话头部带
@@ -99,13 +114,64 @@ function isDelegatedChild(agent) {
   return header.origin === 'subagent' || (header.delegationDepth ?? 0) > 0
 }
 
+/** 工具定义的 guidance section 名；缺省与 dsh-tools 一致用 `tool:<name>`。 */
+function guidanceSectionName(def, toolName) {
+  const section = def?.guidance?.section
+  return typeof section === 'string' && section !== '' ? section : `tool:${toolName}`
+}
+
+/**
+ * 裁掉被白名单剔除工具的 prompt section。共享 section（glean 自各工具定义
+ * guidance.section，如 tool:goal 由 create_goal/get_goal/update_goal 共用）只要
+ * 还有任一保留工具引用就保留；被剔除工具独占的 section 才裁。
+ * 非工具 section（persona / agent-instructions / subagent:identity / plan:* 等）
+ * 原样透传。
+ */
+function filterToolSections(sections, droppedToolNames, keptToolNames, lookupToolDef) {
+  if (!Array.isArray(sections)) return sections
+  const dropSections = new Set()
+  const keepSections = new Set()
+  for (const toolName of keptToolNames) {
+    keepSections.add(guidanceSectionName(lookupToolDef(toolName), toolName))
+  }
+  for (const toolName of droppedToolNames) {
+    dropSections.add(guidanceSectionName(lookupToolDef(toolName), toolName))
+  }
+  for (const [sectionName, toolNames] of Object.entries(SECTION_TOOL_ALIASES)) {
+    if (toolNames.some((toolName) => keptToolNames.has(toolName))) keepSections.add(sectionName)
+    else if (toolNames.some((toolName) => droppedToolNames.has(toolName))) dropSections.add(sectionName)
+  }
+  return sections.filter((section) => {
+    const sectionName = section?.name
+    if (typeof sectionName !== 'string') return true
+    if (keepSections.has(sectionName)) return true
+    return !dropSections.has(sectionName)
+  })
+}
+
+/** 查工具定义：优先 agent 的 registry，兜底注入的 ctx.tools。 */
+function lookupToolDef(agent, ctx, toolName) {
+  for (const registry of [agent?.ctx?.tools, ctx?.tools]) {
+    if (registry === undefined || typeof registry.get !== 'function') continue
+    try {
+      const def = registry.get(toolName, agent)
+      if (def !== undefined) return def
+    } catch {
+      // 忽略该 registry，试下一个
+    }
+  }
+  return undefined
+}
+
 export function apply(ctx, config = {}) {
   const allow = new Set(config.allow ?? MAIN_AGENT_ALLOW)
+  const includeChildren = config.includeChildren === true
   if (allow.size === 0) {
     throw new TypeError(
-      `${name}: configured allow list is empty — refusing to strip every tool from the main agent`,
+      `${name}: configured allow list is empty — refusing to strip every tool from the agent`,
     )
   }
+  let warned = false
 
   // prepend: true 把过滤器放在瀑布最外层，await next() 观察到完整下游结果后再施加白名单。
   ctx.on(
@@ -115,17 +181,31 @@ export function apply(ctx, config = {}) {
       try {
         const agent = context?.agent
         if (agent === undefined) return assembled
-        if (isDelegatedChild(agent)) return assembled
+        if (isDelegatedChild(agent) && !includeChildren) return assembled
 
         const tools = Array.isArray(assembled.tools) ? assembled.tools : []
         const filtered = tools.filter((tool) => allow.has(tool?.name))
+        const keptToolNames = new Set(
+          filtered.map((tool) => tool?.name).filter((toolName) => typeof toolName === 'string'),
+        )
+        const droppedToolNames = new Set(
+          tools
+            .filter((tool) => !allow.has(tool?.name))
+            .map((tool) => tool?.name)
+            .filter((toolName) => typeof toolName === 'string'),
+        )
+        const sections = filterToolSections(assembled.sections, droppedToolNames, keptToolNames, (toolName) =>
+          lookupToolDef(agent, ctx, toolName),
+        )
         if (!warned) {
           ctx.logger.info(
-            `${name}: main agent tool surface ${tools.length} -> ${filtered.length} tools (allow=${[...allow].sort().join(', ')})`,
+            `${name}: tool surface ${tools.length} -> ${filtered.length} tools (allow=${[...allow].sort().join(', ')})`,
           )
           warned = true
         }
-        return { ...assembled, tools: filtered }
+        return Array.isArray(assembled.sections)
+          ? { ...assembled, tools: filtered, sections }
+          : { ...assembled, tools: filtered }
       } catch (error) {
         ctx.logger.warn(`${name}: filter failed, exposing full catalog: ${String(error)}`)
         return assembled
@@ -137,7 +217,8 @@ export function apply(ctx, config = {}) {
   // registry 级 deny（skill 目录注入）。失败只 warn，不影响模型可见面的过滤。
   const disposers = []
   ctx.on('agent/created', ({ agent }) => {
-    if (agent === undefined || isDelegatedChild(agent)) return
+    if (agent === undefined) return
+    if (isDelegatedChild(agent) && !includeChildren) return
     try {
       const tools = agent?.ctx?.tools
       if (tools === undefined || typeof tools.restrict !== 'function') return
@@ -146,7 +227,7 @@ export function apply(ctx, config = {}) {
       )
       if (deny.length === 0) return
       disposers.push(tools.restrict({ deny }))
-      ctx.logger.info(`${name}: main agent registry deny: ${deny.sort().join(', ')}`)
+      ctx.logger.info(`${name}: registry deny: ${deny.sort().join(', ')}`)
     } catch (error) {
       ctx.logger.warn(`${name}: registry deny failed, skill catalog may inject: ${String(error)}`)
     }
@@ -160,6 +241,6 @@ export function apply(ctx, config = {}) {
           // best-effort lift on plugin unload
         }
       }
-    }, `${name}: main agent registry deny lift`)
+    }, `${name}: registry deny lift`)
   }
 }
