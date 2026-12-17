@@ -119,8 +119,15 @@
 # 与 tool-fs 的 tool:write 在同一 scope 撞名会让整个 preset 拒绝挂载，
 # 'write' 一名双义已解除，详见 delegation-draft 行注释。
 
+# applyPatch 显式关闭，与 v2 双源逐字节一致：宿主 0.3.0 起 dsh-tool-fs 把该默认值
+# 由 false 改为「跟随 edit」，本行 edit 未关，不 pin 会新长出 apply_patch 工具与
+# tool:apply_patch prompt section（主编行 restrict.mjs 只过滤 tools、不过滤 section）。
+# 本文件服务的 0.1.7 – 0.2.1-rc.1 宿主不认识该键，schemastery 的 object 解析保留
+# 未知键、不抛错，行为与这些宿主的既有默认一致。
 - id: tool-fs
   name: '@deepseek-ai/dsh-tool-fs'
+  config:
+    applyPatch: false
 
 - id: tool-fs-search
   name: '@deepseek-ai/dsh-tool-fs-search'
