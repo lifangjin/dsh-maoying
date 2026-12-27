@@ -30,8 +30,9 @@ import { fileURLToPath } from 'node:url'
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-const { MANAGED_BEGIN, MANAGED_END, composeManagedRows, ensurePresetInstalled, hostMergedSubagentListAgents, hostRejectsInlineDelegation, readHostVersion, stringifyManagedBlock, sweepStaleManagedBlockTmp } =
+const { MANAGED_BEGIN, MANAGED_END, composeManagedRows, ensurePresetInstalled, hostMergedSubagentListAgents, hostRejectsInlineDelegation, hostSupportsNativeToolAllow, readHostVersion, stringifyManagedBlock, sweepStaleManagedBlockTmp } =
   await import('../index.mjs')
+const { MAIN_AGENT_ALLOW } = await import('../presets/maoying/restrict.mjs')
 
 // ── 假 home 与假宿主版本 ─────────────────────────────────────────────────────
 
@@ -242,6 +243,71 @@ test('宿主 0.3.0-rc.1 → v2：list-agents 仍剥离，未关 edit 的 tool-fs
       '0.3.0 上 list-agents 行仍须剥离',
     )
   })
+})
+
+test('宿主 0.4.0-rc.1 → v2：6 张 preset 注入原生工具根 allow 白名单（主编 = MAIN_AGENT_ALLOW，角色 = 自身 restrict.allow）', (t) => {
+  skipWithoutYamlStaging(t)
+  const home = makeFakeHome({ hostVersion: '0.4.0-rc.1' })
+  withHome(home, () => {
+    const { lines, logger } = makeLogger()
+    const result = ensurePresetInstalled({ logger })
+    assert.equal(result.status, 'ok')
+    assert.equal(result.shape, 'v2')
+    assert.equal(lines.warn.length, 0, `ok 路径不应有 warn：${lines.warn}`)
+    const { doc } = readManagedBlock(home, yamlOf(home))
+    assert.equal(doc[0].insert.length, 6)
+    for (const preset of doc[0].insert) {
+      const plugins = preset.config.plugins
+      const rootRow = plugins.find((r) => r.name === '@deepseek-ai/dsh-tool-registry-native')
+      assert.ok(rootRow, `${preset.config.id} 缺原生工具根白名单行`)
+      assert.equal(rootRow.id, 'tool-registry-native')
+      assert.equal(plugins[0].name, '@deepseek-ai/dsh-tool-registry-native', '根行应在 plugins 首位')
+      assert.deepEqual(Object.keys(rootRow.config), ['allow'])
+      const restrictRow = plugins.find((r) => r.id === 'maoying-restrict')
+      if (preset.config.id === 'maoying') {
+        assert.deepEqual([...rootRow.config.allow].sort(), [...MAIN_AGENT_ALLOW].sort(), '主编根白名单须等于 MAIN_AGENT_ALLOW')
+      } else {
+        assert.ok(restrictRow, `${preset.config.id} 缺 maoying-restrict 行`)
+        assert.deepEqual([...rootRow.config.allow].sort(), [...restrictRow.config.allow].sort(), `${preset.config.id} 根白名单须与 restrict.allow 同源`)
+      }
+      assert.ok(rootRow.config.allow.includes('pwsh') || preset.config.id === 'maoying-review' || preset.config.id === 'maoying-research')
+    }
+    // 本地插件名已 file:// 化，但根行包名不受影响
+    const mainPlugins = doc[0].insert[0].config.plugins
+    assert.equal(mainPlugins[0].name, '@deepseek-ai/dsh-tool-registry-native')
+    assert.ok(mainPlugins.some((p) => typeof p.name === 'string' && p.name.startsWith('file://') && p.name.includes('restrict.mjs')))
+  })
+})
+
+test('宿主 0.3.0-rc.2 / 0.2.1-rc.2：不注入原生工具根行（0.3.0-rc.2 的根尚无 allow 配置，0.2.x 无此包）', (t) => {
+  skipWithoutYamlStaging(t)
+  for (const version of ['0.3.0-rc.2', '0.2.1-rc.2']) {
+    const home = makeFakeHome({ hostVersion: version })
+    withHome(home, () => {
+      const composed = composeManagedRows(home, console)
+      assert.ok(Array.isArray(composed.rows), version)
+      for (const row of composed.rows) {
+        for (const p of row?.config?.plugins ?? []) {
+          assert.notEqual(p?.name, '@deepseek-ai/dsh-tool-registry-native', `${version} 不应注入原生工具根行`)
+        }
+      }
+    })
+  }
+})
+
+test('hostSupportsNativeToolAllow 边界：0.3.0-rc.3 起为真，rc.2 及更早 / 未知为假', () => {
+  assert.equal(hostSupportsNativeToolAllow('0.2.2-rc.5'), false)
+  assert.equal(hostSupportsNativeToolAllow('0.3.0-rc.1'), false)
+  assert.equal(hostSupportsNativeToolAllow('0.3.0-rc.2'), false)
+  assert.equal(hostSupportsNativeToolAllow('0.3.0-rc.3'), true)
+  assert.equal(hostSupportsNativeToolAllow('0.3.0-rc.4'), true)
+  assert.equal(hostSupportsNativeToolAllow('0.3.0-rc.5'), true)
+  assert.equal(hostSupportsNativeToolAllow('0.3.0'), true)
+  assert.equal(hostSupportsNativeToolAllow('0.4.0-alpha.1'), true)
+  assert.equal(hostSupportsNativeToolAllow('0.4.0-rc.1'), true)
+  assert.equal(hostSupportsNativeToolAllow('0.4.0'), true)
+  assert.equal(hostSupportsNativeToolAllow('garbage'), false)
+  assert.equal(hostSupportsNativeToolAllow(null), false)
 })
 
 test('hostMergedSubagentListAgents 边界：0.2.2-alpha.2 起为真，alpha.1 与 0.2.1.x 为假，未知版本为假', () => {

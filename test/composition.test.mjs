@@ -27,6 +27,7 @@ const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const { parseAgentPlugins, parsePresetMeta, parsePresetRows, preprocessPatchText } = await import(
   '../index.mjs'
 )
+const { MAIN_AGENT_ALLOW } = await import('../presets/maoying/restrict.mjs')
 
 /** 测试用 yaml 包：优先 /tmp/yamlcheck（本仓库测试约定），退回常规解析路径。 */
 function loadTestYaml() {
@@ -211,7 +212,9 @@ const CAPABILITY_OF_ROW = {
   },
   'tool-fs-search': () => ['glob', 'grep'],
   'tool-bash': () => ['bash'],
-  'tool-pwsh': () => ['bash'],
+  // dsh-tool-pwsh 实际注册的工具名是 pwsh（与 tool-bash 的 bash 是两个名字；
+  // 两者在 v2 按 process.platform 互斥 disabled）。
+  'tool-pwsh': () => ['pwsh'],
   'skill-filesystem': () => [],
   'tool-skill': () => ['skill'],
   'tool-ask-user': () => ['ask_user_question'],
@@ -312,6 +315,26 @@ for (const role of ROLES) {
     }
   })
 }
+
+test('主编 preset 工具行能力 ⊆ MAIN_AGENT_ALLOW（skill / web_search 有意隐藏），含 bash 与 pwsh', (t) => {
+  if (!yaml) return t.skip('本机没有可用的 yaml 包（/tmp/yamlcheck）')
+  const INTENTIONALLY_HIDDEN = new Set(['skill', 'web_search']) // skill 走 registry deny，web_search 委派 research
+  const covered = new Set()
+  for (const row of v2Preset('maoying').config.plugins) {
+    const cap = CAPABILITY_OF_ROW[row.id]
+    if (cap) for (const name of cap(row)) covered.add(name)
+  }
+  for (const name of covered) {
+    if (INTENTIONALLY_HIDDEN.has(name)) continue
+    assert.ok(MAIN_AGENT_ALLOW.includes(name), `主编工具行能力「${name}」不在 MAIN_AGENT_ALLOW（原生根 allow 会误隐藏）`)
+  }
+  assert.ok(MAIN_AGENT_ALLOW.includes('bash'))
+  assert.ok(MAIN_AGENT_ALLOW.includes('pwsh'), 'Windows 下 tool-pwsh 注册的工具名是 pwsh，必须放行')
+  for (const name of INTENTIONALLY_HIDDEN) assert.ok(!MAIN_AGENT_ALLOW.includes(name))
+  for (const name of ['outline', 'draft', 'review', 'lore', 'research', 'send_message', 'list_agents', 'interrupt_agent', 'exit_plan_mode', 'create_goal', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill']) {
+    assert.ok(MAIN_AGENT_ALLOW.includes(name), `MAIN_AGENT_ALLOW 缺「${name}」`)
+  }
+})
 
 // ── 无 yaml 包时的字符串级降级（防一致性把关在干净机器上静默失效）────────────
 

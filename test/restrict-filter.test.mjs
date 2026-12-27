@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { apply } from '../presets/maoying/restrict.mjs'
+import { apply, MAIN_AGENT_ALLOW } from '../presets/maoying/restrict.mjs'
 
 /** 最小 cordis ctx 假件：捕获 system-prompt/assemble 处理器。 */
 function makeHarness(defs = {}, config) {
@@ -123,4 +123,96 @@ test('fail-open：无 sections 或坏输入不抛错、不丢工具外数据', a
   const result = await runAssemble(handlers, { agent: agentOf({ origin: 'main' }) }, assembled)
   assert.equal(result.marker, 'keep')
   assert.deepEqual(result.tools.map((t) => t.name), ['read'])
+})
+
+test('宿主 ≥0.2.2 真实形状（assembled 无 tools）：仍按 allow 裁宿主直注 section，且不伪造 tools', async () => {
+  const defs = {
+    read: {},
+    create_goal: {},
+    get_goal: {},
+    update_goal: {},
+    job_output: {},
+    job_list: {},
+    job_kill: {},
+    send_message: {},
+    list_agents: {},
+    interrupt_agent: {},
+    bash: {},
+  }
+  // 主编默认白名单（无 config）
+  const { handlers } = makeHarness(defs)
+  const sections = [
+    { name: 'persona', text: 'p' },
+    { name: 'plan:policy', text: 'plan' },
+    { name: 'tool:read', text: 'r' },
+    { name: 'tool:goal', text: 'g' },
+    { name: 'tool:jobs', text: 'j' },
+    { name: 'tool:bash', text: 'b' },
+    { name: 'tool:subagent', text: 's' },
+    { name: 'tool:web_search', text: 'w' }, // 主编白名单外
+    { name: 'tool:web_fetch', text: 'f' }, // 主编白名单外（fetch 委派 research）
+    { name: 'tool:pwsh', text: 'p' }, // 白名单含 pwsh（Windows 工具名）
+    { name: 'computer-use:dsh-cua', text: 'c' }, // CUA 未在白名单
+  ]
+  const agent = agentOf({ origin: 'main' })
+  agent.ctx = { tools: { get: (name) => defs[name] } }
+  const result = await runAssemble(handlers, { agent }, { sections, contexts: [], variables: {} })
+  assert.equal('tools' in result, false, '宿主自己管 tools，不得写回 [] 覆盖')
+  assert.deepEqual(
+    result.sections.map((s) => s.name),
+    ['persona', 'plan:policy', 'tool:read', 'tool:goal', 'tool:jobs', 'tool:bash', 'tool:subagent', 'tool:pwsh'],
+  )
+})
+
+test('角色白名单（无 tools 的真实形状）：web 工具 section 保留，goal/CUA section 裁掉', async () => {
+  const defs = {
+    read: {},
+    write: {},
+    edit: {},
+    glob: {},
+    grep: {},
+    web_search: {},
+    web_fetch: {},
+    ask_user_question: {},
+    todo_write: {},
+  }
+  const { handlers } = makeHarness(defs, {
+    allow: ['read', 'read_image', 'write', 'edit', 'glob', 'grep', 'web_search', 'web_fetch', 'ask_user_question', 'todo_write'],
+  })
+  const sections = [
+    { name: 'tool:read', text: 'r' },
+    { name: 'tool:web_search', text: 'w' },
+    { name: 'tool:web_fetch', text: 'f' },
+    { name: 'tool:goal', text: 'g' },
+    { name: 'computer-use:dsh-cua', text: 'c' },
+    { name: 'tool:subagent', text: 's' },
+  ]
+  const agent = agentOf({ origin: 'main' })
+  agent.ctx = { tools: { get: (name) => defs[name] } }
+  const result = await runAssemble(handlers, { agent }, { sections })
+  assert.deepEqual(result.sections.map((s) => s.name), ['tool:read', 'tool:web_search', 'tool:web_fetch'])
+})
+
+test('MAIN_AGENT_ALLOW 导出口径：含 bash + pwsh，排除 skill 与 web_search', () => {
+  assert.ok(MAIN_AGENT_ALLOW.includes('bash'))
+  assert.ok(MAIN_AGENT_ALLOW.includes('pwsh'))
+  assert.ok(!MAIN_AGENT_ALLOW.includes('skill'))
+  assert.ok(!MAIN_AGENT_ALLOW.includes('web_search'))
+  assert.ok(Array.isArray(MAIN_AGENT_ALLOW))
+  assert.ok(Object.isFrozen(MAIN_AGENT_ALLOW))
+})
+
+test('真实形状 fail-open：无 tools 列表且 registry 全查不到时，只裁已知别名 section，不猜裁 tool:<name>', async () => {
+  const { handlers } = makeHarness({}, { allow: ['read'] })
+  const assembled = {
+    sections: [
+      { name: 'tool:read', text: 'r' },
+      { name: 'tool:goal', text: 'g' },
+      { name: 'tool:custom', text: 'c' },
+      { name: 'persona', text: 'p' },
+    ],
+  }
+  const result = await runAssemble(handlers, { agent: agentOf({ origin: 'main' }) }, assembled)
+  assert.deepEqual(result.sections.map((s) => s.name), ['tool:read', 'tool:custom', 'persona'])
+  assert.equal('tools' in result, false)
 })

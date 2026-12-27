@@ -101,6 +101,7 @@ import {
 // 静态体检（check 路由）与 CLI check 同源：直接复用 novel-parse 的检查器。
 import { checkProject } from './lib/novel-parse.mjs'
 import { loadYamlLib, resolveDshHome } from './lib/yaml-loader.mjs'
+import { MAIN_AGENT_ALLOW } from './presets/maoying/restrict.mjs'
 
 // loadYamlLib / resolveDshHome 已迁至 lib/yaml-loader.mjs（创作台业务层与
 // 安装器共用，避免 panel-core 反向 import 主入口）；这里再导出保住本入口的
@@ -130,6 +131,10 @@ export const MANAGED_END = '# --- end dsh-maoying preset managed ---'
 
 /** 声明行挂载的宿主 preset 包名（0.1.7+ 的 agent-preset-registry 组件包）。 */
 const PRESET_ROW_NAME = '@deepseek-ai/dsh-agent-preset'
+/** v2 声明行的包名别名（注入原生工具根时判定 preset 行）。 */
+const AGENT_PRESET_ROW_NAME = PRESET_ROW_NAME
+/** 原生工具根包名（≥0.3.0-rc.3 支持 config.allow 白名单）。 */
+const NATIVE_TOOL_ROOT_ROW_NAME = '@deepseek-ai/dsh-tool-registry-native'
 
 /**
  * subagent 会话内清点工具（list_agents）的两代挂载形状：
@@ -290,6 +295,16 @@ export function hostRejectsInlineDelegation(version) {
  */
 export function hostMergedSubagentListAgents(version) {
   const c = compareSemver(version, '0.2.2-alpha.2')
+  return c !== null && c >= 0
+}
+
+/**
+ * 该宿主版本是否支持原生工具根的白名单配置（`@deepseek-ai/dsh-tool-registry-native`
+ * 的 `config.allow`）：0.3.0-rc.3 起才有（rc.1/rc.2 包在但无 Config，0.2.x 无此包）。
+ * 版本解析不了返回 false（保守侧：不注入旧宿主不认识的包/键）。
+ */
+export function hostSupportsNativeToolAllow(version) {
+  const c = compareSemver(version, '0.3.0-rc.3')
   return c !== null && c >= 0
 }
 
@@ -637,6 +652,54 @@ function stripMergedSubagentListAgents(rows) {
   return rows
 }
 
+/**
+ * 给 v2 的 6 张 preset 各注入一行原生工具根白名单（宿主 ≥ 0.3.0-rc.3）：
+ *
+ * 宿主系统提示的 tools 由 tool provider 直接收集（自 0.2.2 起
+ * `system-prompt/assemble` 的 waterfall 只处理 sections/contexts/variables，
+ * 返回对象里的 tools 会被宿主本地 tools 覆盖）；`tools.restrict({ allow })`
+ * 又只约束 inherited 工具、对注册在 Agent 自身 scope 的工具（dsh-cua 给非 ptc
+ * Agent 注册的 `cua_run_code`、plan-mode 的 `exit_plan_mode` 等）无效。唯一
+ * 同时覆盖 inherited 与 own 的宿主机制是原生根 registry 的 `allow` 配置：
+ * 根的白名单同时过滤 `getAll`（模型可见/step 声明）与 `get`（执行），且可在
+ * preset 作用域挂自己的根（agent 用最近根，覆盖宿主根）。
+ *
+ * 白名单来源与 restrict.mjs 同源：角色 preset 取自身 `maoying-restrict`
+ * 行的 `config.allow`；主编 preset 取 restrict.mjs 导出的 MAIN_AGENT_ALLOW
+ * （含 bash + pwsh——tool-pwsh 在 Windows 注册的是 `pwsh` 工具名）。
+ * 注入的根行加在每张 preset 的 plugins 列表最前；已存在同名行则跳过（幂等）。
+ * @param {Array<object>} rows - parsePresetRows 产物（6 条 AgentPreset 声明行）
+ * @returns {Array<object>} 同一 rows（已注入）
+ */
+function injectNativeToolRoots(rows) {
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+        if (item.name === AGENT_PRESET_ROW_NAME && Array.isArray(item.config?.plugins)) {
+          const plugins = item.config.plugins
+          if (plugins.some((row) => row?.name === NATIVE_TOOL_ROOT_ROW_NAME)) continue
+          const restrictRow = plugins.find((row) => row?.name === './restrict.mjs' || (typeof row?.name === 'string' && row.name.endsWith('/restrict.mjs')))
+          const configured = restrictRow?.config?.allow
+          const allow = Array.isArray(configured) && configured.length > 0 ? [...configured] : [...MAIN_AGENT_ALLOW]
+          plugins.unshift({
+            id: 'tool-registry-native',
+            name: NATIVE_TOOL_ROOT_ROW_NAME,
+            config: { allow },
+          })
+        }
+        walk(item.config?.plugins)
+      }
+      return
+    }
+    if (node !== null && typeof node === 'object') {
+      for (const v of Object.values(node)) walk(v)
+    }
+  }
+  walk(rows)
+  return rows
+}
+
 export function composeManagedRows(home, logger = console) {
   const hostVersion = readHostVersion(home)
   const useV2 = hostVersion !== null && hostRejectsInlineDelegation(hostVersion)
@@ -659,6 +722,9 @@ export function composeManagedRows(home, logger = console) {
       // ≥ 0.2.2-alpha.2：list-agents 子路径导出已并入 control 主导出（issue #7），
       // 剥离前再 absolutize——剥离只删行，不影响 './' 名的替换。
       if (hostMergedSubagentListAgents(hostVersion)) rows = stripMergedSubagentListAgents(rows)
+      // ≥ 0.3.0-rc.3：原生工具根支持 allow 白名单——给 6 张 preset 各注入根行，
+      // 真正按名收窄模型可见/可执行工具面（覆盖 inherited 与 Agent own 工具）。
+      if (hostSupportsNativeToolAllow(hostVersion)) rows = injectNativeToolRoots(rows)
       return {
         shape,
         rows: absolutizeLocalPluginNames(rows, installedDir),
@@ -1303,9 +1369,9 @@ export async function registerCreatorRoutes(ctx) {
   // 客户端可见，此层属纵深而非唯一防线）。
   const workspaceRoots = () => {
     try {
-      return (ctx.workspaceRegistry?.list?.() ?? [])
-        .map((entry) => (typeof entry?.path === 'string' && entry.path.trim() !== '' ? path.resolve(entry.path) : null))
-        .filter((root) => root !== null && root !== path.sep)
+      return listWorkspaces(ctx.workspaceRegistry)
+        .map((entry) => entry.path)
+        .filter((root) => root !== path.sep)
         .sort((a, b) => b.length - a.length) // 先长后短：嵌套根先替换更具体的
     } catch {
       return []

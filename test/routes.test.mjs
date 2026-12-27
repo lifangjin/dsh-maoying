@@ -153,6 +153,38 @@ test('围栏：Host 回环放行', async () => {
   assert.equal(state.status, 200)
 })
 
+test('0.4.0 工作区形状：workspaces 清单与带 path 的读路由照常放行', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'maoying-ws-v4-'))
+  cleanup.push(root)
+  buildSampleNovel(root)
+  // 0.4.0-rc.1：Workspace 无 path，目录来自 environments.get(...).resources
+  const registry = {
+    list: () => [{ id: '33333333-3333-4333-8333-333333333333', title: '新版工作区', defaultEnvironmentId: 'env-1' }],
+    environments: {
+      get: (id) => (id === 'env-1' ? { id: 'env-1', resources: [{ kind: 'dir', path: root }] } : undefined),
+      mainDirectory: () => root,
+    },
+  }
+  const { ctx, routes } = makeFakeCtx({ registry })
+  await registerCreatorRoutes(ctx)
+  const handler = routes[0].handler
+  const list = await call(handler, { url: '/api/maoying/workspaces', headers: LOOPBACK })
+  assert.equal(list.status, 200)
+  const listBody = JSON.parse(list.raw)
+  assert.equal(listBody.ok, true)
+  const workspaces = listBody.workspaces
+  assert.ok(Array.isArray(workspaces))
+  assert.equal(workspaces.length, 1)
+  assert.equal(workspaces[0].path, path.resolve(root))
+  assert.equal(workspaces[0].name, '新版工作区')
+  assert.equal(workspaces[0].hasNovel, true)
+  const state = await call(handler, {
+    url: `/api/maoying/state?path=${encodeURIComponent(root)}`,
+    headers: LOOPBACK,
+  })
+  assert.equal(state.status, 200, `带 path 的读路由应放行（0.4 environments 目录进白名单）：${state.raw}`)
+})
+
 test('围栏：webRuntime.trustedHosts 实时读取，精确 host:port 匹配', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'maoying-ws2-'))
   cleanup.push(root)

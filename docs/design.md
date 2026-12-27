@@ -18,7 +18,7 @@ maoying:  agent → glob/grep/read/edit/write → 工作区 novel/ 结构化文�
 
 ```
 dsh-maoying/
-  package.json            # name: dsh-maoying, engines: dsh >=0.1.7 <0.4, type: module
+  package.json            # name: dsh-maoying, engines: dsh >=0.1.7 <0.5, type: module
   cordis.patch.yml        # bundle insert → 挂载 index.mjs（启动时安装预设）
   index.mjs               # cordis 插件：启动时 ensurePresetInstalled（幂等）
   icon.svg
@@ -26,7 +26,7 @@ dsh-maoying/
     preset.yml            #   name/description/order
     agent.cordis.yml      #   完整组合：主编人设 + 5 角色委派 + 工具行（v1 内联形状）
     agent.cordis.v2.yml   #   v2 AgentPreset 组合源（0.2.1-rc.2+ 用；不复制，插件目录直读）
-    restrict.mjs          #   主编/角色工具面白名单 + guidance section 裁剪（system-prompt/assemble 瀑布）
+    restrict.mjs          #   主编/角色白名单数据 + prompt section 裁剪（工具面由 ≥0.3.0-rc.3 安装器注入的 tool-registry-native allow 根真正收窄）
     delegation-labels.mjs #   委派标签带角色显示名（tools/pre-execute 瀑布）
   bin/maoying.mjs         # CLI：init / stats / index / export / brief / check
   templates/novel/        # init 脚手架模板
@@ -124,11 +124,11 @@ novel/
 | lore | 设定管理员 | 章节/角色/世界观/伏笔/时间线/记忆/线索板维护，出场记录与伏笔状态推进 | continuable | read glob grep write edit bash skill ask_user_question todo_write |
 | research | 素材调研员 | 联网考据（历史/地理/专业领域），笔记落 novel/research/ | one-shot | web_search web_fetch glob grep read write bash ask_user_question todo_write |
 
-主编工具面（restrict.mjs 白名单）：outline draft review lore research + send_message list_agents interrupt_agent + glob grep read read_image bash + todo_write ask_user_question get_goal create_goal update_goal exit_plan_mode job_output job_list job_kill + write edit（主编亲笔小修小补不过委派）。写手委派以 toolName: draft 注册（#2：委派行会注册 prompt section `tool:${toolName}`，与 tool-fs 的 tool:write 同 scope 撞名会让整个 preset 拒绝挂载；委派名避开 tool-fs / tool-fs-search 的工具名集合 {read, write, edit, glob, grep}），'write' 只指文件写工具，一名双义已解除。registry deny: ['skill']（堵 ~1.3k 技能目录注入）。
+主编工具面（restrict.mjs 的 `MAIN_AGENT_ALLOW`）：outline draft review lore research + send_message list_agents interrupt_agent + glob grep read read_image bash pwsh + todo_write ask_user_question get_goal create_goal update_goal exit_plan_mode job_output job_list job_kill + write edit（主编亲笔小修小补不过委派；`pwsh` 是 Windows 下 tool-pwsh 注册的工具名，与 bash 按平台互斥，白名单两者都放行）。写手委派以 toolName: draft 注册（#2：委派行会注册 prompt section `tool:${toolName}`，与 tool-fs 的 tool:write 同 scope 撞名会让整个 preset 拒绝挂载；委派名避开 tool-fs / tool-fs-search 的工具名集合 {read, write, edit, glob, grep}），'write' 只指文件写工具，一名双义已解除。registry deny: ['skill']（堵 ~1.3k 技能目录注入）。
 
 注意：toolFilter.allow 一律不放 mcp__* 工具（子代理创建时 tools.restrict 校验名字必须在注册面，MCP 是否挂载是 host 事实，硬编码会让未装 tavily 的宿主直接建不出子代理）；skill 仅用于按 persona 加载 maoying-* 方法论技能（审校同样只读不改）。
 
-v2 角色 preset 另有自己的 `maoying-restrict` 行（`name: ./restrict.mjs`，`config.includeChildren: true`，`allow` = 该角色工具行能力集合）：v1 的 per-child `toolFilter` 在 v2 没有等价机制，宿主根级注入的工具（0.3.0 起默认挂载的 Computer Use 等）会漏进子代理；白名单行把帮手工具面钉回「只带本行工具」。`restrict.mjs` 同时裁掉被剔除工具的 prompt guidance section（工具定义 `guidance.section` 缺省 `tool:<name>`；共享 section 只要还有保留工具引用就保留；宿主直接注册的 `computer-use:dsh-cua` 归 `cua` / `cua_run_code`），不留「有工具指引、无工具可调」的错配。v1 内联形状不挂该行。
+v2 角色 preset 另有自己的 `maoying-restrict` 行（`name: ./restrict.mjs`，`config.includeChildren: true`，`allow` = 该角色工具行能力集合）：v1 的 per-child `toolFilter` 在 v2 没有等价机制，宿主根级注入的工具（0.3.0 起默认挂载的 Computer Use、plan-mode 的 exit_plan_mode 等）会漏进子代理。真正按名收窄工具面的机制是原生工具根：宿主 ≥0.3.0-rc.3 时安装器 composeManagedRows 在 6 张 preset 的 plugins 首位注入 `id: tool-registry-native` / `@deepseek-ai/dsh-tool-registry-native` 行，`config.allow` 取主编 `MAIN_AGENT_ALLOW` 或该角色 `maoying-restrict.config.allow`——根同时过滤 get/getAll（模型可见声明 + 执行），覆盖 inherited 与 Agent 自身 scope 注册的工具；`tools.restrict({allow})` 只约束 inherited 工具（Agent own 的 cua_run_code 不受约束），且 allow 名必须是 inherited 可提供的，不能通用。`restrict.mjs` 仍保留两层职责：① `system-prompt/assemble` 上按 allow 裁宿主直注的 prompt section——`computer-use:dsh-cua`（工具 cua/cua_run_code）、`tool:goal`（create_goal/get_goal/update_goal）、`tool:jobs`（job_*）、`tool:subagent`（send_message/list_agents/interrupt_agent）、`tool:bash`、`tool:pwsh`、`tool:web_search`、`tool:web_fetch`；allowed 工具的 `guidance.section` 保留，共享 section 只要还有任一保留工具引用就保留；宿主 ≥0.2.2 的 assemble 瀑布不带 tools，故按 allow 归属判断而非只依赖 assembled.tools 列表（旧宿主仍兼容过滤 assembly.tools）。② `agent/created` 上对 `skill` 做 registry deny（不走 guidance，独立目录注入）。v1 内联形状不挂该行。
 
 delegation-labels 静态角色名映射：{outline: 大纲师, draft: 写手, review: 审校, lore: 设定管理员, research: 素材调研员}。
 
@@ -159,8 +159,9 @@ persona prefix 内容骨架（agent.cordis.yml 内联，中文书写）：
 - 支持：DSH 0.1.7 – 0.2.1-rc.1（patch 声明行 + 内联委派行形状）。
 - 0.2.1-rc.2+：dsh-tool-subagent 拒内联 persona/toolFilter——**已适配**：安装器按宿主版本自动切换 v1 内联 / v2 AgentPreset 形状，见 §8 与 README「兼容面」。
 - 0.2.2-alpha.2+：`@deepseek-ai/dsh-tool-subagent-control` 删除 `./list-agents` 子路径导出，list_agents 并入主导出——**已适配（issue #7）**：v2 组装时按宿主版本剥离主编 preset 的 tool-subagent-list-agents 行（hostMergedSubagentListAgents ≥ 0.2.2-alpha.2）；旧行在 0.2.2+ 模块解析失败，注册表审计把整张主编 preset 判 broken、从选择器消失（0.2.2-rc.1 真机复现：startup 日志 `agent preset maoying: tool-subagent-list-agents …: never started`，剥离后 warn 消失、主预设恢复挂载）。
-- 0.3.0-rc.1+：三处**已适配**。①声明区间拓宽——宿主按 `engines.dsh` 严格判兼容（`<0.3` 被解析为 `<0.3.0-0`，rc 版本不满足，整包 bundle 在启动时被 skip），`engines.dsh` 与 peer 一并改为 `>=0.1.7 <0.4`。②`dsh-tool-fs` 的 `applyPatch` 默认值由 `false` 改为「跟随 resolved edit」——v1/v2 全部 `tool-fs` 行显式 pin `applyPatch: false`，否则未关 edit 的角色行会新长出 `apply_patch` 工具与 `tool:apply_patch` prompt section。③`restrict.mjs` 在过滤 `assembly.tools` 的同时裁掉被剔除工具的 prompt guidance section（`tool:<name>` 与宿主直注的 `computer-use:dsh-cua` 等；共享 section 保留）——此前只过滤 tools、不过滤 section，主编会出现「有工具指引、无工具可调」。0.3.0-rc.1 实测：组合产物 6 行与 0.2.2-rc.5 逐行一致，Config schema、工具名集合、槽位契约零差。
-- 0.3.0-rc.3：Web bundle 新增 `cua.patch.yml` 默认挂载 Computer Use（macOS/Windows），`dsh-cua` 给非 `ptc` preset 的每个 Agent 注册 `cua_run_code` 工具与 `computer-use:dsh-cua` section——**已适配**：v2 五张角色 preset 各带 `maoying-restrict` 白名单行（`includeChildren: true`，allow = 角色工具行能力），`cua_run_code` 等根级注入工具不再漏进帮手；section 裁剪同步生效。`applyPatch` 语义在 rc.3 未变（仍 `config.applyPatch ?? config.edit`），既有 pin 继续有效。
+- 0.3.0-rc.1+：三处**已适配**。①声明区间拓宽——宿主按 `engines.dsh` 严格判兼容（`<0.3` 被解析为 `<0.3.0-0`，rc 版本不满足，整包 bundle 在启动时被 skip），`engines.dsh` 与 peer 现为 `>=0.1.7 <0.5`。②`dsh-tool-fs` 的 `applyPatch` 默认值由 `false` 改为「跟随 resolved edit」——v1/v2 全部 `tool-fs` 行显式 pin `applyPatch: false`，否则未关 edit 的角色行会新长出 `apply_patch` 工具与 `tool:apply_patch` prompt section。③`restrict.mjs` 裁掉宿主直注的 prompt section（`computer-use:dsh-cua`、`tool:goal`、`tool:jobs`、`tool:subagent` 等；共享 section 保留）——此前只过滤 tools、不过滤 section，主编会出现「有工具指引、无工具可调」。0.3.0-rc.1 实测：组合产物 6 行与 0.2.2-rc.5 逐行一致，Config schema、工具名集合、槽位契约零差。
+- 0.3.0-rc.3：Web bundle 新增 `cua.patch.yml` 默认挂载 Computer Use（macOS/Windows），`dsh-cua` 给非 `ptc` preset 的每个 Agent 在自身 scope 注册 `cua_run_code` 工具与 `computer-use:dsh-cua` section——**已适配**：v2 五张角色 preset 带 `maoying-restrict` 白名单行（`includeChildren: true`，allow = 角色工具行能力）；≥0.3.0-rc.3 宿主由安装器给 6 张 preset 注入 `tool-registry-native` allow 根（主编 = MAIN_AGENT_ALLOW，角色 = restrict.allow），`cua_run_code`、`exit_plan_mode` 等 Agent own 工具与 inherited 工具一并按名收窄；`restrict.mjs` 按 allow 裁宿主直注 section（含 CUA）。0.3.0-rc.2 及更早不注入根行（无 allow 配置/无包）。`applyPatch` 语义在 rc.3 未变（仍 `config.applyPatch ?? config.edit`），既有 pin 继续有效。（说明：0.2.2 起 assemble 瀑布不带 tools，0.1.44 及之前对 `assembly.tools` 的过滤与仅按 dropped 列表的 section 裁剪在真实宿主上并不生效；本次修订起改用原生根 allow + 按 allow 归属裁 section 修正。）
+- 0.4.0-rc.1：workspace 存储域升 v3，`Workspace.path` / `status()` 移除，目录归 `defaultEnvironmentId` 对应的 environment 资源（`workspaceRegistry.environments.get(id).resources` 或 `mainDirectory(id)`）——**已适配**：`lib/panel-core.mjs` 新增 `workspaceRootPaths(entry, registry)`，`listWorkspaces`、`resolveNovelRoot` 与 index.mjs 的 `workspaceRoots`（错误脱敏）共用；旧宿主 `path` 仍优先，新宿主逐目录展开（多目录 environment 各出一行，名称取 `Workspace.title`）。`engines.dsh` / peer 放宽为 `>=0.1.7 <0.5`（`<0.4` 等价 `<0.4.0-0`，0.4.0-rc.1 不满足）。0.4.0-rc.1 静态对照其余 28 个接触面包：`system-prompt/assemble`、`tools/pre-execute`、`tools.get/restrict`、`agent/created` payload、Session header、sidebar.footer.action / sidebar.right.pane.tab 槽位合同、sidebarRight/registry 方法、primitives 图标、dsh.client manifest 与 `/plugins/<id>/client.js` URL 形状、预设引用的 19 个包与全部 config 键均未破坏。**compaction-basic 注意**：0.4.0 默认 `headroomTokens` 32768、`thresholdRatio` 0.9、新增 `minSummaryTokens`（默认 `min(16384, maxTokens)`）；本插件显式 0.8/8192 仍合法，但 `contextWindow ≤ 32768` 的路由会抛 `TargetPressureConfigError`，需显式调低 `headroomTokens`（如 16384）或换更大窗口模型（仅文档说明，未改预设）。
 - ≤0.1.6 目录扫描轨道：不做（已淘汰）。
 - 当前开发宿主：0.2.0-rc.2（内联形状 OK）；issue #7 复现环境：npm 暂装 @deepseek-ai/dsh@0.2.2-rc.1 + dsh-base/dsh-web-app/dsh-headless@0.2.2-rc.1 假 home（DSH_HOME 指向）真机启动验证；0.3.0 适配为 tarball 实差 + 组合逻辑实测（未装 0.3.0 运行时做端到端启动）。
 

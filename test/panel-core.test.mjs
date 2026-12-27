@@ -47,6 +47,7 @@ const {
   readChapter,
   readOutlineFile,
   resolveNovelRoot,
+  workspaceRootPaths,
   mutateChapterBody,
   mutateChapterStatus,
   mutateForeshadowStatus,
@@ -108,6 +109,92 @@ test('listWorkspaces：逐根探测 novel/project.yml，name 缺省取目录名'
   assert.equal(hit.hasNovel, true)
   assert.equal(miss.hasNovel, false)
   assert.equal(hit.name, path.basename(path.resolve(withNovel)))
+})
+
+/** 0.4.0+ 形状：Workspace 无 path，只有 defaultEnvironmentId；目录在 environments 里。 */
+function makeEnvironmentRegistry(workspaces, environments) {
+  return {
+    list: () => workspaces,
+    environments: {
+      get: (id) => environments.get(id),
+      mainDirectory: (id) => {
+        const env = environments.get(id)
+        if (env === undefined) throw new Error(`unknown environment ${id}`)
+        return env.resources[0].path
+      },
+    },
+  }
+}
+
+test('listWorkspaces：0.4 形状（defaultEnvironmentId + environments.resources）', () => {
+  const withNovel = makeTmpRoot()
+  buildSampleNovel(withNovel)
+  const withoutNovel = makeTmpRoot()
+  const environments = new Map([
+    ['env-with', { id: 'env-with', resources: [{ kind: 'dir', path: withNovel }] }],
+    ['env-without', { id: 'env-without', resources: [{ kind: 'dir', path: withoutNovel }] }],
+  ])
+  const registry = makeEnvironmentRegistry(
+    [
+      { id: '11111111-1111-4111-8111-111111111111', title: '有书工作区', defaultEnvironmentId: 'env-with' },
+      { id: '22222222-2222-4222-8222-222222222222', title: '空工作区', defaultEnvironmentId: 'env-without' },
+    ],
+    environments,
+  )
+  const workspaces = listWorkspaces(registry)
+  assert.equal(workspaces.length, 2)
+  const hit = workspaces.find((w) => w.path === path.resolve(withNovel))
+  assert.equal(hit.name, '有书工作区', '0.4 名称取 Workspace.title')
+  assert.equal(hit.hasNovel, true)
+  assert.equal(workspaces.find((w) => w.path === path.resolve(withoutNovel)).hasNovel, false)
+  // 白名单校验同样放行新形状的目录
+  assert.equal(resolveNovelRoot(withNovel, registry), path.join(path.resolve(withNovel), 'novel'))
+  assertFails(() => resolveNovelRoot(path.join(withNovel, 'sub'), registry), 403)
+})
+
+test('listWorkspaces：多目录 environment 逐目录展开；mainDirectory 兜底；缺 environment 跳过', () => {
+  const dirA = makeTmpRoot()
+  const dirB = makeTmpRoot()
+  const dirC = makeTmpRoot()
+  const environments = new Map([
+    ['env-multi', { id: 'env-multi', resources: [{ kind: 'dir', path: dirA }, { kind: 'dir', path: dirB }] }],
+  ])
+  const registry = makeEnvironmentRegistry(
+    [
+      { id: 'w1', title: '多目录', defaultEnvironmentId: 'env-multi' },
+      { id: 'w2', title: '主目录兜底', defaultEnvironmentId: 'env-missing-resources' },
+      { id: 'w3', title: '孤儿环境', defaultEnvironmentId: 'env-unknown' },
+      { id: 'w4', title: '无环境字段' },
+    ],
+    environments,
+  )
+  // 模拟 environments.get 拿不到 resources、只能走 mainDirectory 的宿主实现
+  registry.environments.get = (id) => (id === 'env-missing-resources' ? { id } : environments.get(id))
+  registry.environments.mainDirectory = (id) => {
+    if (id === 'env-missing-resources') return dirC
+    throw new Error('ENVIRONMENT_UNKNOWN')
+  }
+  const workspaces = listWorkspaces(registry)
+  assert.deepEqual(workspaces.map((w) => w.path).sort(), [dirA, dirB, dirC].map((d) => path.resolve(d)).sort())
+  assert.equal(workspaces.length, 3)
+  for (const w of workspaces) assert.ok(['多目录', '主目录兜底'].includes(w.name))
+})
+
+test('workspaceRootPaths：旧宿主 path 优先；environments 异常/缺失返回空数组不抛', () => {
+  assert.deepEqual(
+    workspaceRootPaths({ path: '/tmp/a', defaultEnvironmentId: 'env1' }, { environments: { get: () => ({ resources: [{ kind: 'dir', path: '/tmp/b' }] }) } }),
+    ['/tmp/a'],
+  )
+  assert.deepEqual(workspaceRootPaths({ defaultEnvironmentId: 'env1' }, undefined), [])
+  assert.deepEqual(workspaceRootPaths({ defaultEnvironmentId: 'env1' }, {}), [])
+  assert.deepEqual(
+    workspaceRootPaths(
+      { defaultEnvironmentId: 'env1' },
+      { environments: { get: () => { throw new Error('boom') }, mainDirectory: () => '/tmp/x' } },
+    ),
+    [],
+  )
+  assert.deepEqual(workspaceRootPaths({}, {}), [])
 })
 
 test('parseStateSnapshot（回退解析）：§3 契约字段逐一就位', () => {

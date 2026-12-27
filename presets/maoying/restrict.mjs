@@ -42,8 +42,13 @@ export const name = 'maoying-restrict'
 /** Prompt assembly and the tool registry must exist before this filter runs. */
 export const inject = ['systemPrompt', 'tools']
 
-/** 主编（主 agent）白名单。对 assembly.tools（注册后）的名字做匹配，未挂载的工具自然缺席，不报错。 */
-const MAIN_AGENT_ALLOW = new Set([
+/**
+ * 主编（主 agent）白名单（纯数据数组，导出给 index.mjs 在 ≥0.3.0-rc.3 宿主
+ * 组装 preset 时注入 `tool-registry-native` 根白名单——那才是宿主真正按名
+ * 过滤模型可见工具面/执行面的机制；本文件里的 assembly.tools 过滤只对
+ * ≤0.2.1-rc.1 旧宿主（瀑布仍带 tools）有效）。未挂载的工具自然缺席，不报错。
+ */
+export const MAIN_AGENT_ALLOW = Object.freeze([
   // ── 角色委派 ─────────────────────────────────────────────────────
   'outline',
   // 命名注意（#2）：写手委派以 toolName: draft 注册——委派组件为每个委派行
@@ -64,6 +69,7 @@ const MAIN_AGENT_ALLOW = new Set([
   'read',
   'read_image',
   'bash',
+  'pwsh',
   // ── 协调 ─────────────────────────────────────────────────────────
   'todo_write',
   'ask_user_question',
@@ -90,14 +96,26 @@ const MAIN_AGENT_ALLOW = new Set([
 const MAIN_AGENT_REGISTRY_DENY = ['skill']
 
 /**
- * 不走 ctx.tools.register guidance、由宿主插件直接注册的 prompt section 名
- * 到所属工具名的映射。0.3.0-rc.2 起 Computer Use 默认挂载：非 ptc preset 的
- * 每个 Agent 会拿到 `cua_run_code` 工具 + `computer-use:dsh-cua` 指引 section
- * （raw 模式的 ptc preset 是 `cua`）。工具被白名单剔除后该 section 不会自动消失，
- * 故按 section 名裁掉。
+ * 宿主插件直接注册（不走工具 defineTool 的 guidance）的 prompt section 名
+ * 到所属工具名的映射。这类 section 不会随工具被根白名单/registry 隐藏而自动
+ * 消失，需要按 section 名裁：
+ *   - `computer-use:dsh-cua`：0.3.0-rc.3+ 默认挂载的 Computer Use，非 ptc preset
+ *     的每个 Agent 拿到 `cua_run_code` 工具与这条 section（raw 的 ptc 是 `cua`）；
+ *   - `tool:goal` / `tool:jobs` / `tool:subagent` / `tool:bash` / `tool:pwsh` /
+ *     `tool:web_search` / `tool:web_fetch`：宿主工具包直接 systemPrompt.section
+ *     注册，section 后缀常与工具名不同（tool:goal 属 create_goal/get_goal/
+ *     update_goal；tool:jobs 属 job_*；tool:subagent 属 send_message/list_agents/
+ *     interrupt_agent）。
  */
 const SECTION_TOOL_ALIASES = {
   'computer-use:dsh-cua': ['cua', 'cua_run_code'],
+  'tool:goal': ['create_goal', 'get_goal', 'update_goal'],
+  'tool:jobs': ['job_output', 'job_list', 'job_kill'],
+  'tool:subagent': ['send_message', 'list_agents', 'interrupt_agent'],
+  'tool:bash': ['bash'],
+  'tool:pwsh': ['pwsh'],
+  'tool:web_search': ['web_search'],
+  'tool:web_fetch': ['web_fetch'],
 }
 
 /**
@@ -121,31 +139,46 @@ function guidanceSectionName(def, toolName) {
 }
 
 /**
- * 裁掉被白名单剔除工具的 prompt section。共享 section（glean 自各工具定义
- * guidance.section，如 tool:goal 由 create_goal/get_goal/update_goal 共用）只要
- * 还有任一保留工具引用就保留；被剔除工具独占的 section 才裁。
+ * 裁掉被白名单剔除工具的 prompt section。共享 section 只要还有任一保留工具
+ * 引用就保留；被剔除工具独占的 section 才裁。
+ * 宿主 ≥ 0.2.2 起 `system-prompt/assemble` 的 assembled 不带 tools（tools 由
+ * provider 单独收集），所以不能只按 dropped 列表裁：改为以 allow 为准——
+ *   ① allowed 工具的 definition guidance.section（lookup 成功时）全保留；
+ *   ② SECTION_TOOL_ALIASES：别名任一属工具在 allow 里就保留，否则裁掉；
+ *   ③ 其余 `tool:<name>` section：后缀 <name> 在 allow 里保留；lookup 完全
+ *     不可用（无任何定义可解析）且旧宿主也没给 tools 列表时保守不裁（fail-open）。
  * 非工具 section（persona / agent-instructions / subagent:identity / plan:* 等）
  * 原样透传。
  */
-function filterToolSections(sections, droppedToolNames, keptToolNames, lookupToolDef) {
+function filterToolSections(sections, allow, droppedToolNames, keptToolNames, lookupToolDef) {
   if (!Array.isArray(sections)) return sections
   const dropSections = new Set()
   const keepSections = new Set()
+  let resolvedAny = false
   for (const toolName of keptToolNames) {
-    keepSections.add(guidanceSectionName(lookupToolDef(toolName), toolName))
+    const def = lookupToolDef(toolName)
+    if (def !== undefined) resolvedAny = true
+    keepSections.add(guidanceSectionName(def, toolName))
   }
   for (const toolName of droppedToolNames) {
     dropSections.add(guidanceSectionName(lookupToolDef(toolName), toolName))
   }
   for (const [sectionName, toolNames] of Object.entries(SECTION_TOOL_ALIASES)) {
-    if (toolNames.some((toolName) => keptToolNames.has(toolName))) keepSections.add(sectionName)
-    else if (toolNames.some((toolName) => droppedToolNames.has(toolName))) dropSections.add(sectionName)
+    if (toolNames.some((toolName) => allow.has(toolName))) keepSections.add(sectionName)
+    else dropSections.add(sectionName)
   }
   return sections.filter((section) => {
     const sectionName = section?.name
     if (typeof sectionName !== 'string') return true
     if (keepSections.has(sectionName)) return true
-    return !dropSections.has(sectionName)
+    if (dropSections.has(sectionName)) return false
+    if (sectionName.startsWith('tool:')) {
+      if (allow.has(sectionName.slice('tool:'.length))) return true
+      // 共享/别名 section 已处理完；剩余 tool:<name> 默认归属不存在的工具名即裁，
+      // 但 lookup 全失败且旧宿主未给 tools 列表时保守放行。
+      return !resolvedAny && droppedToolNames.size === 0
+    }
+    return true
   })
 }
 
@@ -183,29 +216,38 @@ export function apply(ctx, config = {}) {
         if (agent === undefined) return assembled
         if (isDelegatedChild(agent) && !includeChildren) return assembled
 
-        const tools = Array.isArray(assembled.tools) ? assembled.tools : []
-        const filtered = tools.filter((tool) => allow.has(tool?.name))
+        const tools = Array.isArray(assembled.tools) ? assembled.tools : null
+        const filtered = tools === null ? null : tools.filter((tool) => allow.has(tool?.name))
         const keptToolNames = new Set(
-          filtered.map((tool) => tool?.name).filter((toolName) => typeof toolName === 'string'),
+          filtered !== null
+            ? filtered.map((tool) => tool?.name).filter((toolName) => typeof toolName === 'string')
+            : [...allow],
         )
         const droppedToolNames = new Set(
-          tools
-            .filter((tool) => !allow.has(tool?.name))
-            .map((tool) => tool?.name)
-            .filter((toolName) => typeof toolName === 'string'),
+          tools === null
+            ? []
+            : tools
+              .filter((tool) => !allow.has(tool?.name))
+              .map((tool) => tool?.name)
+              .filter((toolName) => typeof toolName === 'string'),
         )
-        const sections = filterToolSections(assembled.sections, droppedToolNames, keptToolNames, (toolName) =>
-          lookupToolDef(agent, ctx, toolName),
+        const sections = filterToolSections(
+          assembled.sections,
+          allow,
+          droppedToolNames,
+          keptToolNames,
+          (toolName) => lookupToolDef(agent, ctx, toolName),
         )
         if (!warned) {
           ctx.logger.info(
-            `${name}: tool surface ${tools.length} -> ${filtered.length} tools (allow=${[...allow].sort().join(', ')})`,
+            `${name}: tool surface ${filtered === null ? 'host-provided' : `${tools.length} -> ${filtered.length}`} (allow=${[...allow].sort().join(', ')})`,
           )
           warned = true
         }
+        const filteredOut = filtered === null ? {} : { tools: filtered }
         return Array.isArray(assembled.sections)
-          ? { ...assembled, tools: filtered, sections }
-          : { ...assembled, tools: filtered }
+          ? { ...assembled, ...filteredOut, sections }
+          : { ...assembled, ...filteredOut }
       } catch (error) {
         ctx.logger.warn(`${name}: filter failed, exposing full catalog: ${String(error)}`)
         return assembled
